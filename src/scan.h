@@ -24,9 +24,9 @@
 extern "C" {
 #endif
 
-#define SCAN_MAX      1000
+#define SCAN_MAX      6000      /* full HF 0.5-30 MHz at 5 kHz is 5901 points */
 #define SCAN_AUTO     NAN       /* stop_db: a margin over each frequency's quiet level */
-#define SCAN_HITS_MAX 40
+#define SCAN_HITS_MAX 40         /* the on-screen "Heard" list; full survey is kept by the app */
 
 typedef enum {
     SCAN_STOPPED,
@@ -49,6 +49,9 @@ void scan_init(int n);
  * the last busy reading; stop_db: SCAN_AUTO or a level in dB, margin_db over the quiet level
  * in Auto */
 void scan_config(int dwell_ms, int hang_ms, float stop_db, float margin_db);
+
+/* One full pass then stop at the start of the list, for a full-band survey. Off by default. */
+void scan_one_shot(bool on);
 
 /* From i (the next one not locked out) */
 void scan_start(int i, int64_t now_ms);
