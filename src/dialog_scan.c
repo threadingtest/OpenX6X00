@@ -76,7 +76,15 @@ static void survey_record(void);
 static void survey_export(void);
 static void survey_to_channels(void);
 
-static const char *source_name[SCAN_SRC_N] = {"Channels", "Airband", "HF Air", "CB", "Segment", "HF All 3-30"};
+/* Both full-band and on-air-now surveys save their results and stop after one pass */
+static bool survey_source(void) {
+    return source == SCAN_SRC_HF_ALL || source == SCAN_SRC_HF_NOW;
+}
+
+static int32_t hf_now_freqs[BROADCAST_ON_AIR_MAX];   /* 3-30 MHz, 5 kHz grid, on air now */
+
+static const char *source_name[SCAN_SRC_N] = {"Channels", "Airband", "HF Air", "CB", "Segment",
+                                              "HF All 3-30", "HF Now UTC"};
 
 /* Stop-at choices. Auto uses a margin over the quiet level: 5 dB by default (twice as
  * sensitive as the original 10 dB); +3 for weak stations, +10 for noisy bands.
@@ -221,12 +229,26 @@ static void build_list(void) {
              * add() drops anything the set cannot tune. */
             for (int32_t f = 3000000; f <= 30000000; f += 5000) add(f, radio_mode_am, "");
             break;
+        case SCAN_SRC_HF_NOW: {
+            /* Only the EiBi broadcasts whose schedule is on air at the current UTC time,
+             * already filtered to exact 5 kHz HF frequencies by broadcast_db.c. */
+            size_t n = broadcast_db_on_air_freqs(hf_now_freqs, BROADCAST_ON_AIR_MAX);
+
+            for (size_t i = 0; i < n; i++) {
+                broadcast_match_t m[4];
+                const char       *station = "";
+
+                if (broadcast_db_find_matches(hf_now_freqs[i], 2500, m, 4)) station = m[0].station;
+                add(hf_now_freqs[i], radio_mode_am, station);
+            }
+            break;
+        }
         default:
             break;
     }
     scan_init(list_n);
-    scan_one_shot(source == SCAN_SRC_HF_ALL);   /* a full-band survey stops after one pass */
-    if (source == SCAN_SRC_HF_ALL) {
+    scan_one_shot(survey_source());   /* a full-band survey stops after one pass */
+    if (survey_source()) {
         speed_i = 0;   /* Turbo: ~8-10 minutes instead of ~25 */
         hang_i  = 0;   /* 2 s is enough for a survey; 5/10 s only slows the full sweep */
     }
@@ -254,7 +276,7 @@ static void survey_record(void) {
     int               cur = h ? h->idx : scan_current();
 
     if (!survey_active || cur < 0 || cur >= list_n || survey_n >= SURVEY_MAX) return;
-    if (source == SCAN_SRC_HF_ALL && list[cur].freq < 3000000) return;   /* HF only */
+    if (survey_source() && list[cur].freq < 3000000) return;   /* HF only */
     if (h && h->start == survey_last_start) return;   /* same hold, already kept */
     survey_last_start = h ? h->start : 0;
 
@@ -382,7 +404,7 @@ static void fill(void) {
         int32_t f = list[h->idx].freq;
 
         /* HF All: fall back to the EiBi schedule for a station name, once per frequency */
-        if (source == SCAN_SRC_HF_ALL && h->idx >= 0 && h->idx < SCAN_MAX && !list[h->idx].name[0]
+        if (survey_source() && h->idx >= 0 && h->idx < SCAN_MAX && !list[h->idx].name[0]
             && !hf_name_tried[h->idx]) {
             broadcast_match_t m[4];
 
@@ -535,7 +557,7 @@ static void start(void) {
         return;
     }
     configure();
-    if (source == SCAN_SRC_HF_ALL) {
+    if (survey_source()) {
         survey_reset();
         survey_active = true;
     }
@@ -545,7 +567,7 @@ static void start(void) {
 
     for (int i = 0; i < list_n; i++)
         if (list[i].freq == dial) from = i;
-    if (source == SCAN_SRC_HF_ALL) from = 0;   /* a survey always starts at the top of the band */
+    if (survey_source()) from = 0;   /* a survey always starts at the top of the band */
     scan_start(from, mono_ms());
     tune(scan_tick(mono_ms(), time(NULL)));
 }
@@ -642,7 +664,7 @@ static void step(int d) {
 
     if (!list_n || scan_state() == SCAN_SEEKING || scan_state() == SCAN_HOLD || on_air()) return;
 
-    if (source == SCAN_SRC_HF_ALL) {
+    if (survey_source()) {
         int n = scan_hits_n();
 
         if (n > 0) {

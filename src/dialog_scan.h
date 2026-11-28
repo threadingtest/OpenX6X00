@@ -23,6 +23,7 @@ typedef enum {
     SCAN_SRC_CB,            /* the CB app's plan (dialog_cb.h) */
     SCAN_SRC_SEGMENT,
     SCAN_SRC_HF_ALL,        /* HF shortwave 3-30 MHz at 5 kHz, one pass, results saved */
+    SCAN_SRC_HF_NOW,        /* only 5 kHz-grid broadcasts on air at the current UTC time */
     SCAN_SRC_N,
 } scan_source_t;
 

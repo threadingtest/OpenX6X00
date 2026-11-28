@@ -344,3 +344,36 @@ scan:
     }
     return n;
 }
+
+static int cmp_hz(const void *a, const void *b) {
+    int32_t x = *(const int32_t *)a, y = *(const int32_t *)b;
+
+    return (x > y) - (x < y);
+}
+
+size_t broadcast_db_on_air_freqs(int32_t *freqs, size_t max) {
+    time_t      now = time(NULL);
+    struct tm   utc;
+    size_t      n = 0;
+
+    if (!list || !freqs || !max || !gmtime_r(&now, &utc)) return 0;
+
+    for (size_t i = 0; i < list_len && n < max; i++) {
+        double  khz = list[i].m.freq_khz;
+        int32_t hz;
+
+        if (!isfinite(khz) || khz < 3000.0 || khz > 30000.0) continue;
+        hz = (int32_t)llround(khz * 1000.0);
+        if (hz % 5000 != 0) continue;       /* only exact 5 kHz-grid broadcasts */
+        if (!on_air(&list[i], &utc)) continue;
+        freqs[n++] = hz;
+    }
+    if (!n) return 0;
+
+    qsort(freqs, n, sizeof(*freqs), cmp_hz);
+    size_t unique = 1;
+
+    for (size_t i = 1; i < n; i++)
+        if (freqs[i] != freqs[unique - 1]) freqs[unique++] = freqs[i];
+    return unique;
+}

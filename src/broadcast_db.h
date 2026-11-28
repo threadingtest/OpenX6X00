@@ -12,6 +12,7 @@
 #include <stdint.h>      /* int32_t */
 
 #define BROADCAST_MAX_MATCHES   16      /* the most a lookup returns */
+#define BROADCAST_ON_AIR_MAX    6000    /* every 5 kHz HF frequency on air at once */
 
 /* One schedule line; the text fields as the CSV has them, cut to these sizes */
 struct broadcast_match {
@@ -32,5 +33,9 @@ bool broadcast_db_init(void);           /* once, from main_screen() */
 
 /* The stations on air now (UTC day, time and season) within tolerance_hz of freq_hz, at most max */
 size_t broadcast_db_find_matches(int32_t freq_hz, int tolerance_hz, broadcast_match_t *out, size_t max);
+
+/* Every distinct HF broadcast frequency (3-30 MHz, exact 5 kHz multiple) whose schedule is on
+ * air at the current UTC time, sorted ascending. Up to max entries. */
+size_t broadcast_db_on_air_freqs(int32_t *freqs, size_t max);
 
 #endif /* X6100_BROADCAST_DB_H */
