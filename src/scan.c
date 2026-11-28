@@ -19,7 +19,7 @@ static struct {
     int          dwell_ms, hang_ms;
     float        stop_db, margin_db;
     scan_state_t state;
-    int64_t      tuned_ms, active_ms;
+    int64_t      tuned_ms, active_ms, hold_start;
     double       sum;           /* the readings of this look */
     int          got;
     bool         tune_due;
@@ -148,8 +148,9 @@ static void hit_begin(int i, time_t wall, float db, int64_t now) {
     memmove(&s.hits[1], &s.hits[0], sizeof(scan_hit_t) * (SCAN_HITS_MAX - 1));
     s.hits[0] = (scan_hit_t){i, wall, 0, db};
     if (s.hits_n < SCAN_HITS_MAX) s.hits_n++;
-    s.hit_ms   = now;
-    s.hit_live = true;
+    s.hit_ms     = now;
+    s.hold_start = now;   /* survey: a hard deadline, independent of a fading signal */
+    s.hit_live   = true;
 }
 
 void scan_touch(int64_t now_ms) {
@@ -184,7 +185,13 @@ int scan_tick(int64_t now_ms, time_t wall) {
         return s.cur;
     }
     if (s.state == SCAN_HOLD) {
-        if (now_ms - s.active_ms > s.hang_ms) {
+        /* Normal scans wait for the signal to go away before moving on. A full-band
+         * survey must cover the whole band: a broadcast never falls below the
+         * threshold, so use a fixed deadline from when it was found, not the
+         * still-loud reading (which would keep refreshing active_ms forever). */
+        int64_t idle = s.one_shot ? s.hold_start : s.active_ms;
+
+        if (now_ms - idle > s.hang_ms) {
             s.state = SCAN_SEEKING;
             tune(next_from(s.cur + 1), now_ms);
             if (s.tune_due) {
