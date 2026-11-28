@@ -69,6 +69,7 @@ static survey_t survey[SURVEY_MAX];
 static int      survey_n;
 static bool     survey_active;
 static time_t   survey_last_start;   /* dedupe: one line per hold */
+static bool     hf_name_tried[SCAN_MAX];   /* EiBi lookup already attempted for this list index */
 
 static void survey_reset(void);
 static void survey_record(void);
@@ -86,6 +87,7 @@ static const int hangs_s[] = {2, 5, 10};
 static void construct_cb(lv_obj_t *parent);
 static void destruct_cb(void);
 static void key_cb(lv_event_t *e);
+static void hit_click_cb(lv_event_t *e);
 static void run_cb(button_data_t *b);
 static void source_cb(button_data_t *b);
 static void skip_cb(button_data_t *b);
@@ -155,6 +157,7 @@ static void build_list(void) {
     char name[NAME_MAX];
 
     survey_reset();
+    memset(hf_name_tried, 0, sizeof(hf_name_tried));
     list_n = 0;
     switch (source) {
         case SCAN_SRC_CHANNELS:
@@ -255,6 +258,8 @@ static void survey_record(void) {
     if (nm) {
         snprintf(r->name, sizeof(r->name), "%s", m[0].station);
         snprintf(r->detail, sizeof(r->detail), "%s / %s / %s", m[0].language, m[0].target, m[0].itu);
+        /* Show the station name in the Scanner screen too (big label + Heard row) */
+        snprintf(list[cur].name, NAME_MAX, "%s", m[0].station);
     }
 }
 
@@ -360,6 +365,16 @@ static void fill(void) {
         strftime(t, sizeof(t), "%H:%M", &tm);
         s_text(h->peak, s, sizeof(s));
         int32_t f = list[h->idx].freq;
+
+        /* HF All: fall back to the EiBi schedule for a station name, once per frequency */
+        if (source == SCAN_SRC_HF_ALL && h->idx >= 0 && h->idx < SCAN_MAX && !list[h->idx].name[0]
+            && !hf_name_tried[h->idx]) {
+            broadcast_match_t m[4];
+
+            hf_name_tried[h->idx] = true;
+            if (broadcast_db_find_matches(f, 5000, m, 4))
+                snprintf(list[h->idx].name, NAME_MAX, "%s", m[0].station);
+        }
 
         lv_label_set_text_fmt(hit_rows[k], f % 1000 ? "%s  %8.4f  %-10.10s %5s %3d s" : "%s  %8.3f  %-10.10s %5s %3d s",
                               t, f / 1e6, list[h->idx].name, s, h->secs);
@@ -605,15 +620,56 @@ static void clear_cb(button_data_t *b) {
     fill();
 }
 
-/* By hand while paused or stopped: the next or the one before */
+/* By hand while paused or stopped: the next or the one before.
+ * In a full-band survey step through the stations heard (the Heard list), not the 5901 empty points */
 static void step(int d) {
     int cur = scan_current();
 
     if (!list_n || scan_state() == SCAN_SEEKING || scan_state() == SCAN_HOLD || on_air()) return;
+
+    if (source == SCAN_SRC_HF_ALL) {
+        int n = scan_hits_n();
+
+        if (n > 0) {
+            int k = 0;
+
+            /* Find the heard row matching the current frequency, else start from the newest */
+            for (int j = 0; j < n; j++) {
+                const scan_hit_t *h = scan_hit(j);
+                if (h && h->idx == cur) { k = j; break; }
+            }
+            k = (k + d + n) % n;
+            const scan_hit_t *h = scan_hit(k);
+            if (h && h->idx >= 0 && h->idx < list_n) {
+                scan_pause(true, mono_ms());
+                tune(h->idx);
+                labels_refresh();
+                fill();
+                return;
+            }
+        }
+    }
+
     cur = cur < 0 ? 0 : (cur + d + list_n) % list_n;
     scan_start(cur, mono_ms());
     tune(scan_tick(mono_ms(), time(NULL)));
     scan_pause(true, mono_ms());
+    labels_refresh();
+    fill();
+}
+
+/* Tap a row in the Heard list: tune that frequency and pause so it can be listened to */
+static void hit_click_cb(lv_event_t *e) {
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    const scan_hit_t *h;
+
+    if (on_air()) return;
+    if (k < 0 || k >= HITS_SHOWN) return;
+    h = scan_hit(k);
+    if (!h || h->idx < 0 || h->idx >= list_n) return;
+
+    scan_pause(true, mono_ms());
+    tune(h->idx);
     labels_refresh();
     fill();
 }
@@ -698,8 +754,11 @@ static void construct_cb(lv_obj_t *parent) {
     hits_head = label(body, &sony_18, LEFT_W + 6, 6, APP_FRAME_W - LEFT_W - 14);
     lv_obj_set_style_text_color(hits_head, TC(text_dim), 0);
     lv_coord_t row = (APP_FRAME_BODY_H - 32) / HITS_SHOWN;
-    for (int k = 0; k < HITS_SHOWN; k++)
+    for (int k = 0; k < HITS_SHOWN; k++) {
         hit_rows[k] = label(body, &sony_18, LEFT_W + 6, 30 + k * row, APP_FRAME_W - LEFT_W - 14);
+        lv_obj_add_flag(hit_rows[k], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(hit_rows[k], hit_click_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+    }
 
     lv_group_add_obj(keyboard_group, dialog.obj);
     lv_obj_add_event_cb(dialog.obj, key_cb, LV_EVENT_KEY, NULL);
