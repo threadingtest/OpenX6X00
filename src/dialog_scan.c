@@ -78,8 +78,12 @@ static void survey_to_channels(void);
 
 static const char *source_name[SCAN_SRC_N] = {"Channels", "Airband", "HF Air", "CB", "Segment", "HF All"};
 
-static const struct { const char *name; float db; } stops[] = {
-    {"Auto", NAN}, {"S3", S3}, {"S5", S5}, {"S7", S7}, {"S9", S9},
+/* Stop-at choices. Auto uses a margin over the quiet level: 5 dB by default (twice as
+ * sensitive as the original 10 dB); +3 for weak stations, +10 for noisy bands.
+ * Fixed S1/S2 added for catching weak broadcasts by an absolute level. */
+static const struct { const char *name; float db; float margin; } stops[] = {
+    {"Auto", NAN, 5.0f}, {"Auto+3", NAN, 3.0f}, {"Auto+10", NAN, 10.0f},
+    {"S1", S1, 0}, {"S2", S2, 0}, {"S3", S3, 0}, {"S5", S5, 0}, {"S7", S7, 0}, {"S9", S9, 0},
 };
 static const struct { const char *name; int ms; } speeds[] = {{"Fast", 120}, {"Normal", 250}, {"Slow", 500}};
 static const int hangs_s[] = {2, 5, 10};
@@ -344,8 +348,8 @@ static void fill(void) {
     int locked = 0;
     for (int i = 0; i < list_n; i++) locked += scan_locked(i);
     s_text(thr, s, sizeof(s));
-    snprintf(buf, sizeof(buf), "%d to scan, pass %d.  Stops at %s%s", list_n, scan_passes() + 1,
-             isnan(stops[stop_i].db) ? "Auto: " : "", isnan(thr) ? "learning" : s);
+    snprintf(buf, sizeof(buf), "%d to scan, pass %d.  Stop %s: %s", list_n, scan_passes() + 1,
+             stops[stop_i].name, isnan(thr) ? "learning" : s);
     if (locked) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), ".  %d locked out", locked);
     if (survey_active && survey_n)
         snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), ".  %d found", survey_n);
@@ -405,7 +409,7 @@ static void labels_refresh(void) {
 }
 
 static void configure(void) {
-    scan_config(speeds[speed_i].ms, hangs_s[hang_i] * 1000, stops[stop_i].db, 10.0f);
+    scan_config(speeds[speed_i].ms, hangs_s[hang_i] * 1000, stops[stop_i].db, stops[stop_i].margin);
 }
 
 /* ---- Running ---- */
