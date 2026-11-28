@@ -23,6 +23,7 @@ static struct {
     double       sum;           /* the readings of this look */
     int          got;
     bool         tune_due;
+    bool         one_shot;      /* one full pass, then stop (full-band survey) */
     float        quiet[SCAN_MAX];
     bool         locked[SCAN_MAX];
     scan_hit_t   hits[SCAN_HITS_MAX];
@@ -48,6 +49,10 @@ void scan_config(int dwell_ms, int hang_ms, float stop_db, float margin_db) {
     s.hang_ms   = hang_ms < 0 ? 0 : hang_ms;
     s.stop_db   = stop_db;
     s.margin_db = margin_db;
+}
+
+void scan_one_shot(bool on) {
+    s.one_shot = on;
 }
 
 static int cmp_float(const void *a, const void *b) {
@@ -98,6 +103,13 @@ static void tune(int i, int64_t now) {
         return;
     }
     if (s.cur >= 0 && i <= s.cur) s.passes++;
+    /* One full pass then stop: the wrap to the start of the list ends a survey */
+    if (s.one_shot && s.passes >= 1) {
+        s.state    = SCAN_STOPPED;
+        s.cur      = -1;
+        s.tune_due = false;
+        return;
+    }
     s.cur      = i;
     s.tuned_ms = now;
     s.sum      = 0;
