@@ -77,9 +77,7 @@ static void survey_export(void);
 static void survey_to_channels(void);
 
 /* Both full-band and on-air-now surveys save their results and stop after one pass */
-static bool survey_source(void) {
-    return source == SCAN_SRC_HF_ALL || source == SCAN_SRC_HF_NOW;
-}
+static bool survey_source(void);   /* defined after 'source' below */
 
 static int32_t hf_now_freqs[BROADCAST_ON_AIR_MAX];   /* 3-30 MHz, 5 kHz grid, on air now */
 
@@ -150,6 +148,12 @@ static struct {
 
 static int           list_n;
 static scan_source_t source = SCAN_SRC_CHANNELS;
+
+/* Both full-band and on-air-now surveys save their results and stop after one pass */
+static bool survey_source(void) {
+    return source == SCAN_SRC_HF_ALL || source == SCAN_SRC_HF_NOW;
+}
+
 static int           preset = -1;     /* dialog_scan_preset() */
 static int           stop_i, speed_i = 1, hang_i;
 static app_frame_t frame;
