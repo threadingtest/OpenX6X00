@@ -22,6 +22,7 @@
 #include "aero.h"
 #include "app_frame.h"
 #include "band_keep.h"
+#include "broadcast_db.h"
 #include "band_plan.h"
 #include "buttons.h"
 #include "cb.h"
@@ -50,7 +51,31 @@
 #define LEFT_W      372
 #define NAME_MAX    24
 
-static const char *source_name[SCAN_SRC_N] = {"Channels", "Airband", "HF Air", "CB", "Segment"};
+/* Full-band survey: every stop of a one-pass HF scan, saved to CSV and Channels */
+#define SURVEY_MAX  1000     /* at most one hold per 2 s of a 25-minute pass */
+#define SURVEY_CSV  "/mnt/scan-survey.csv"
+
+typedef struct {
+    int32_t      freq;
+    radio_mode_t mode;
+    time_t       start;
+    float        peak;
+    int          secs;
+    char         name[64];
+    char         detail[96];   /* language / target / ITU, first EiBi match */
+} survey_t;
+
+static survey_t survey[SURVEY_MAX];
+static int      survey_n;
+static bool     survey_active;
+static time_t   survey_last_start;   /* dedupe: one line per hold */
+
+static void survey_reset(void);
+static void survey_record(void);
+static void survey_export(void);
+static void survey_to_channels(void);
+
+static const char *source_name[SCAN_SRC_N] = {"Channels", "Airband", "HF Air", "CB", "Segment", "HF All"};
 
 static const struct { const char *name; float db; } stops[] = {
     {"Auto", NAN}, {"S3", S3}, {"S5", S5}, {"S7", S7}, {"S9", S9},
@@ -129,6 +154,7 @@ static int add(int32_t freq, radio_mode_t mode, const char *name) {
 static void build_list(void) {
     char name[NAME_MAX];
 
+    survey_reset();
     list_n = 0;
     switch (source) {
         case SCAN_SRC_CHANNELS:
@@ -178,10 +204,15 @@ static void build_list(void) {
                 for (int32_t f = (from + step - 1) / step * step; f < to; f += step) add(f, mode, "");
             break;
         }
+        case SCAN_SRC_HF_ALL:
+            /* 0.5-30 MHz in 5 kHz steps. add() drops anything the set cannot tune. */
+            for (int32_t f = 500000; f <= 30000000; f += 5000) add(f, radio_mode_am, "");
+            break;
         default:
             break;
     }
     scan_init(list_n);
+    scan_one_shot(source == SCAN_SRC_HF_ALL);   /* a full-band survey stops after one pass */
 }
 
 /* ---- Readout ---- */
@@ -190,6 +221,85 @@ static void s_text(float db, char *buf, size_t size) {
     if (isnan(db)) snprintf(buf, size, "-");
     else if (db <= S9) snprintf(buf, size, "S%d", (int)LV_CLAMP(1, 1 + floorf((db - S1) / 6), 9));
     else snprintf(buf, size, "S9+%d", (int)roundf(db - S9));
+}
+
+/* ---- Full-band survey: keep every stop, then write CSV + Channels ---- */
+
+static void survey_reset(void) {
+    survey_n          = 0;
+    survey_active     = false;
+    survey_last_start = 0;
+}
+
+/* Called when a new hold begins: keep that station with its EiBi name if known */
+static void survey_record(void) {
+    const scan_hit_t *h   = scan_hit(0);
+    int               cur = h ? h->idx : scan_current();
+
+    if (!survey_active || cur < 0 || cur >= list_n || survey_n >= SURVEY_MAX) return;
+    if (h && h->start == survey_last_start) return;   /* same hold, already kept */
+    survey_last_start = h ? h->start : 0;
+
+    survey_t *r = &survey[survey_n++];
+
+    memset(r, 0, sizeof(*r));
+    r->freq  = list[cur].freq;
+    r->mode  = list[cur].mode;
+    r->start = h ? h->start : time(NULL);
+    r->peak  = h ? h->peak : meter_get_db();
+    r->secs  = h ? h->secs : 0;
+
+    broadcast_match_t m[4];
+    size_t            nm = broadcast_db_find_matches(r->freq, 5000, m, 4);
+
+    if (nm) {
+        snprintf(r->name, sizeof(r->name), "%s", m[0].station);
+        snprintf(r->detail, sizeof(r->detail), "%s / %s / %s", m[0].language, m[0].target, m[0].itu);
+    }
+}
+
+static void survey_export(void) {
+    FILE *f = fopen(SURVEY_CSV, "w");
+
+    if (!f) {
+        msg_update_text_fmt("Survey: cannot write %s", SURVEY_CSV);
+        return;
+    }
+    fprintf(f, "Date,Time,Freq_Hz,Mode,Peak_dB,S_Meter,Duration_s,Station,Language_Target_ITU\n");
+    for (int i = 0; i < survey_n; i++) {
+        const survey_t *r = &survey[i];
+        struct tm        tm;
+        char             date[16], clock[16], s[12];
+
+        localtime_r(&r->start, &tm);
+        strftime(date, sizeof(date), "%Y-%m-%d", &tm);
+        strftime(clock, sizeof(clock), "%H:%M:%S", &tm);
+        s_text(r->peak, s, sizeof(s));
+        fprintf(f, "%s,%s,%d,%s,%.1f,%s,%d,\"%s\",\"%s\"\n", date, clock, r->freq,
+                channels_mode_name(r->mode), r->peak, s, r->secs, r->name, r->detail);
+    }
+    fclose(f);
+    msg_update_text_fmt("Survey: %d stations -> %s", survey_n, SURVEY_CSV);
+}
+
+/* Store the survey as ordinary Channels, without disturbing where the radio is left */
+static void survey_to_channels(void) {
+    int32_t      old_freq = cparam_i_get(cfg_fg_freq);
+    radio_mode_t old_mode = (radio_mode_t)cparam_i_get(cfg_cur_mode);
+    int          room     = CHANNELS_MAX - (int)channels_count();
+    int          n        = survey_n < room ? survey_n : room;
+
+    for (int i = 0; i < n; i++) {
+        const survey_t *r = &survey[i];
+        char            name[CHANNEL_NAME_MAX];
+
+        cparam_i_set(cfg_fg_freq, r->freq);
+        cparam_i_set(cfg_cur_mode, r->mode);
+        snprintf(name, sizeof(name), "%s", r->name[0] ? r->name : "SCAN");
+        channels_add_named(name);
+    }
+    cparam_i_set(cfg_fg_freq, old_freq);
+    cparam_i_set(cfg_cur_mode, old_mode);
 }
 
 static lv_coord_t meter_x(float db) {
@@ -232,6 +342,8 @@ static void fill(void) {
     snprintf(buf, sizeof(buf), "%d to scan, pass %d.  Stops at %s%s", list_n, scan_passes() + 1,
              isnan(stops[stop_i].db) ? "Auto: " : "", isnan(thr) ? "learning" : s);
     if (locked) snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), ".  %d locked out", locked);
+    if (survey_active && survey_n)
+        snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), ".  %d found", survey_n);
     lv_label_set_text(lbl_info, buf);
 
     for (int k = 0; k < HITS_SHOWN; k++) {
@@ -362,6 +474,24 @@ static void timer_cb(lv_timer_t *t) {
 
     scan_state_t st = scan_state();
 
+    if (survey_active) {
+        if (was != SCAN_HOLD && st == SCAN_HOLD) survey_record();   /* a new station found */
+        /* Keep the peak and length of the hold under way current in the CSV row */
+        if (st == SCAN_HOLD && survey_n) {
+            const scan_hit_t *h = scan_hit(0);
+            if (h && h->start == survey_last_start) {
+                survey[survey_n - 1].peak = h->peak;
+                survey[survey_n - 1].secs = h->secs;
+            }
+        }
+        if (was != SCAN_STOPPED && st == SCAN_STOPPED) {            /* one full pass done */
+            survey_export();
+            survey_to_channels();
+            survey_active = false;
+            labels_refresh();
+        }
+    }
+
     radio_set_scan_mute(st == SCAN_SEEKING);
     say_state(was, st);     /* with the screen dark too */
     if (!backlight_seen()) return;      /* scanning goes on with the screen dark: only the drawing waits */
@@ -375,12 +505,17 @@ static void start(void) {
         return;
     }
     configure();
+    if (source == SCAN_SRC_HF_ALL) {
+        survey_reset();
+        survey_active = true;
+    }
     /* From the channel the dial is on, else the top */
     int     from = 0;
     int32_t dial = cparam_i_get(cfg_fg_freq);
 
     for (int i = 0; i < list_n; i++)
         if (list[i].freq == dial) from = i;
+    if (source == SCAN_SRC_HF_ALL) from = 0;   /* a survey always starts at the top of the band */
     scan_start(from, mono_ms());
     tune(scan_tick(mono_ms(), time(NULL)));
 }
@@ -587,6 +722,11 @@ static void destruct_cb(void) {
     if (timer) {
         lv_timer_del(timer);
         timer = NULL;
+    }
+    if (survey_active && survey_n) {   /* closed early: keep what was found so far */
+        survey_export();
+        survey_to_channels();
+        survey_active = false;
     }
     scan_stop();
     radio_set_scan_mute(false);
