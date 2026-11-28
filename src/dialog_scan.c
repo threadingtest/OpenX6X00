@@ -76,7 +76,7 @@ static void survey_record(void);
 static void survey_export(void);
 static void survey_to_channels(void);
 
-static const char *source_name[SCAN_SRC_N] = {"Channels", "Airband", "HF Air", "CB", "Segment", "HF All"};
+static const char *source_name[SCAN_SRC_N] = {"Channels", "Airband", "HF Air", "CB", "Segment", "HF All 3-30"};
 
 /* Stop-at choices. Auto uses a margin over the quiet level: 5 dB by default (twice as
  * sensitive as the original 10 dB); +3 for weak stations, +10 for noisy bands.
@@ -85,7 +85,11 @@ static const struct { const char *name; float db; float margin; } stops[] = {
     {"Auto", NAN, 5.0f}, {"Auto+3", NAN, 3.0f}, {"Auto+10", NAN, 10.0f},
     {"S1", S1, 0}, {"S2", S2, 0}, {"S3", S3, 0}, {"S5", S5, 0}, {"S7", S7, 0}, {"S9", S9, 0},
 };
-static const struct { const char *name; int ms; } speeds[] = {{"Fast", 120}, {"Normal", 250}, {"Slow", 500}};
+/* Turbo is the HF All default: 70 ms per 5 kHz step plus the receiver settle time.
+ * The original Fast/Normal/Slow choices are kept for the other scan sources. */
+static const struct { const char *name; int ms; } speeds[] = {
+    {"Turbo", 70}, {"Fast", 120}, {"Normal", 250}, {"Slow", 500},
+};
 static const int hangs_s[] = {2, 5, 10};
 
 static void construct_cb(lv_obj_t *parent);
@@ -212,14 +216,20 @@ static void build_list(void) {
             break;
         }
         case SCAN_SRC_HF_ALL:
-            /* 0.5-30 MHz in 5 kHz steps. add() drops anything the set cannot tune. */
-            for (int32_t f = 500000; f <= 30000000; f += 5000) add(f, radio_mode_am, "");
+            /* Shortwave HF only: 3-30 MHz in 5 kHz steps. MF/broadcast below 3 MHz is
+             * excluded, as are the non-HF services the earlier 0.5 MHz start included.
+             * add() drops anything the set cannot tune. */
+            for (int32_t f = 3000000; f <= 30000000; f += 5000) add(f, radio_mode_am, "");
             break;
         default:
             break;
     }
     scan_init(list_n);
     scan_one_shot(source == SCAN_SRC_HF_ALL);   /* a full-band survey stops after one pass */
+    if (source == SCAN_SRC_HF_ALL) {
+        speed_i = 0;   /* Turbo: ~8-10 minutes instead of ~25 */
+        hang_i  = 0;   /* 2 s is enough for a survey; 5/10 s only slows the full sweep */
+    }
 }
 
 /* ---- Readout ---- */
@@ -244,6 +254,7 @@ static void survey_record(void) {
     int               cur = h ? h->idx : scan_current();
 
     if (!survey_active || cur < 0 || cur >= list_n || survey_n >= SURVEY_MAX) return;
+    if (source == SCAN_SRC_HF_ALL && list[cur].freq < 3000000) return;   /* HF only */
     if (h && h->start == survey_last_start) return;   /* same hold, already kept */
     survey_last_start = h ? h->start : 0;
 
@@ -625,7 +636,7 @@ static void clear_cb(button_data_t *b) {
 }
 
 /* By hand while paused or stopped: the next or the one before.
- * In a full-band survey step through the stations heard (the Heard list), not the 5901 empty points */
+ * In a full-band survey step through the stations heard (selectable), not the 5401 empty points */
 static void step(int d) {
     int cur = scan_current();
 

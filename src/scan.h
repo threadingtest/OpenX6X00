@@ -24,9 +24,9 @@
 extern "C" {
 #endif
 
-#define SCAN_MAX      6000      /* full HF 0.5-30 MHz at 5 kHz is 5901 points */
+#define SCAN_MAX      6000      /* HF shortwave 3-30 MHz at 5 kHz is 5401 points */
 #define SCAN_AUTO     NAN       /* stop_db: a margin over each frequency's quiet level */
-#define SCAN_HITS_MAX 40         /* the on-screen "Heard" list; full survey is kept by the app */
+#define SCAN_HITS_MAX 1000       /* all survey hits remain selectable; the screen shows the latest few */
 
 typedef enum {
     SCAN_STOPPED,
