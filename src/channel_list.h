@@ -48,6 +48,9 @@ bool channels_add_current(void);                    /* the current settings, no 
 /* The file read first, then the current settings at the end with that name (the HF Air Band and CB apps' Save): false
  * when either write fails, the list then as it was */
 bool channels_add_named(const char *name);
+/* Empty the list and write an empty file back (a survey replaces the old channels with its own).
+ * False on a failed write, with the old list restored in memory */
+bool channels_clear(void);
 bool channels_delete(uint16_t i);                   /* the ones after it move up; saved */
 bool channels_set_name(uint16_t i, const char *name);   /* saved */
 bool channels_set_app(uint16_t i, const char *app);     /* saved; "" or NULL: no app */

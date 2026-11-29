@@ -346,6 +346,19 @@ bool channels_add_named(const char *name) {
     return true;
 }
 
+bool channels_clear(void) {
+    uint16_t old_len = list_len;
+    channel_t old[CHANNELS_MAX];
+
+    memcpy(old, list, old_len * sizeof(channel_t));
+    list_len = 0;
+    if (channels_save()) return true;
+
+    memcpy(list, old, old_len * sizeof(channel_t));
+    list_len = old_len;
+    return false;
+}
+
 bool channels_move(uint16_t from, uint16_t to) {
     if (from >= list_len || to >= list_len) return false;
 

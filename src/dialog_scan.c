@@ -43,13 +43,14 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #define TICK_MS     20
 #define HITS_SHOWN  8
 #define LEFT_W      372
-#define NAME_MAX    24
+#define NAME_MAX    44      /* full EiBi station names, not cut to 24 */
 
 /* Full-band survey: every stop of a one-pass HF scan, saved to CSV and Channels */
 #define SURVEY_MAX  1000     /* at most one hold per 2 s of a 25-minute pass */
@@ -73,6 +74,7 @@ static bool     hf_name_tried[SCAN_MAX];   /* EiBi lookup already attempted for 
 
 static void survey_reset(void);
 static void survey_record(void);
+static void survey_sort(void);
 static void survey_export(void);
 static void survey_to_channels(void);
 
@@ -305,8 +307,10 @@ static void survey_record(void) {
 }
 
 static void survey_export(void) {
-    FILE *f = fopen(SURVEY_CSV, "w");
+    FILE *f;
 
+    survey_sort();
+    f = fopen(SURVEY_CSV, "w");
     if (!f) {
         msg_update_text_fmt("Survey: cannot write %s", SURVEY_CSV);
         return;
@@ -328,12 +332,32 @@ static void survey_export(void) {
     msg_update_text_fmt("Survey: %d stations -> %s", survey_n, SURVEY_CSV);
 }
 
-/* Store the survey as ordinary Channels, without disturbing where the radio is left */
+/* Lowest frequency first, for both the CSV and the Channels written after a survey */
+static int survey_cmp_freq(const void *a, const void *b) {
+    int32_t x = ((const survey_t *)a)->freq, y = ((const survey_t *)b)->freq;
+
+    return (x > y) - (x < y);
+}
+
+static void survey_sort(void) {
+    if (survey_n > 1) qsort(survey, survey_n, sizeof(survey[0]), survey_cmp_freq);
+}
+
+/* Store the survey as the only Channels: the old list is replaced, not added to.
+ * Sorted by frequency and leaving the radio where it was. */
 static void survey_to_channels(void) {
     int32_t      old_freq = cparam_i_get(cfg_fg_freq);
     radio_mode_t old_mode = (radio_mode_t)cparam_i_get(cfg_cur_mode);
-    int          room     = CHANNELS_MAX - (int)channels_count();
-    int          n        = survey_n < room ? survey_n : room;
+    int          n;
+
+    survey_sort();
+    if (!channels_clear()) {
+        msg_update_text_fmt("Survey: cannot clear old channels");
+        cparam_i_set(cfg_fg_freq, old_freq);
+        cparam_i_set(cfg_cur_mode, old_mode);
+        return;
+    }
+    n = survey_n < CHANNELS_MAX ? survey_n : CHANNELS_MAX;
 
     for (int i = 0; i < n; i++) {
         const survey_t *r = &survey[i];
@@ -417,8 +441,9 @@ static void fill(void) {
                 snprintf(list[h->idx].name, NAME_MAX, "%s", m[0].station);
         }
 
-        lv_label_set_text_fmt(hit_rows[k], f % 1000 ? "%s  %8.4f  %-10.10s %5s %3d s" : "%s  %8.3f  %-10.10s %5s %3d s",
-                              t, f / 1e6, list[h->idx].name, s, h->secs);
+        /* Wider station name: drop the duration column to make room for up to 18 chars */
+        lv_label_set_text_fmt(hit_rows[k], f % 1000 ? "%s %7.4f %-18.18s %5s" : "%s %7.3f %-18.18s %5s",
+                              t, f / 1e6, list[h->idx].name, s);
         lv_obj_set_style_text_color(hit_rows[k], k == 0 && st == SCAN_HOLD ? TC(ok) : TC(text), 0);
     }
     lv_label_set_text(hits_head, scan_hits_n() ? "Heard  (latest first)" : "Heard: nothing yet");
@@ -768,6 +793,8 @@ static void construct_cb(lv_obj_t *parent) {
     lbl_state = label(body, &sony_22, 12, 8, LEFT_W - 20);
     lbl_freq  = label(body, &sony_36, 12, 38, LEFT_W - 20);
     lbl_name  = label(body, &sony_22, 12, 84, LEFT_W - 20);
+    /* Long EiBi names scroll across instead of being cut at the panel edge */
+    lv_label_set_long_mode(lbl_name, LV_LABEL_LONG_SCROLL_CIRCULAR);
 
     meter_track = lv_obj_create(body);
     lv_obj_remove_style_all(meter_track);

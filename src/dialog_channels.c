@@ -291,10 +291,18 @@ static void pressed_cb(lv_event_t *e) {
     if (row != LV_TABLE_CELL_NONE) tune(row, true, true);
 }
 
-/* While dragging, the channel follows the cursor; the order is saved on Drop */
+/* While dragging, the channel follows the cursor; the order is saved on Drop.
+ * Not dragging: moving the cursor onto a channel tunes it, so browsing the list
+ * plays each station as you land on it (no Enter needed). */
 static void moved_cb(lv_event_t *e) {
-    int16_t to = dragging < 0 ? -1 : cursor_row();
-    int16_t from = dragging;
+    int16_t row = cursor_row();
+
+    if (dragging < 0) {
+        if (row >= 0) tune(row, false, false);   /* play as the cursor moves */
+        return;
+    }
+
+    int16_t to = row, from = dragging;
 
     if (to < 0 || to == from || !channels_move(from, to)) return;
 
