@@ -8,8 +8,6 @@ name: Build image
 # locally and the images attached by hand; building on every tag only made a
 # second copy, took 2 hours and failed now and then.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 # Write access for the Release step (the default token is read-only)
